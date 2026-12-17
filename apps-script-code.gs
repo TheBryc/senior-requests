@@ -953,6 +953,27 @@ function completionLine_(row, map, hasNote) {
   return '';
 }
 
+/**
+ * One sentence on what a fellow has left in their senior funds, for the email that tells
+ * them a fee was paid. Read from the same place as their portal, so the two always agree.
+ * '' when they have no funds row yet (the email then just points to the portal).
+ */
+function fundsLeftLine_(row, map) {
+  try {
+    const f = fundsFor_(str_(row, map, 'email'), str_(row, map, 'name'));
+    if (!f) return '';
+    const left = Number(f.remainingFunds) || 0;
+    if (left >= 0) {
+      return 'You now have $' + left.toFixed(2) + ' left of your $' + Number(f.startingFunds).toFixed(2) + ' in senior funds.';
+    }
+    return 'You have gone over your senior funds by $' + Math.abs(left).toFixed(2)
+      + '. Please talk with your BRYC counselor about what happens next.';
+  } catch (err) {
+    console.error('Funds-left line failed: ' + err);
+    return '';
+  }
+}
+
 function composeNotification_(row, map, kind, attachNames) {
   const to = normalizeEmail_(cell_(row, map, 'email'));
   if (!isEmailShaped_(to)) return { error: 'That row has no usable student email.' };
@@ -983,9 +1004,12 @@ function composeNotification_(row, map, kind, attachNames) {
       blocks.push({ p: 'Good news ' + DASH + ' your ' + kindOf + ' is complete.' });
       blocks.push({ p: checkEmail + (pointsToInbox ? ' If you do not see it, check your spam folder.' : '') });
     } else {
+      const left = isPay ? fundsLeftLine_(row, map) : '';
       blocks.push({ p: isPay
-        ? 'Good news ' + DASH + ' BRYC has paid the fee for your ' + kindOf + '. It has come out of your senior funds, and your updated balance is in your portal.'
+        ? 'Good news ' + DASH + ' BRYC has paid the fee for your ' + kindOf + '. It has come out of your senior funds.'
+            + (left ? '' : ' Your updated balance is in your portal.')
         : 'Good news ' + DASH + ' your ' + kindOf + ' has been taken care of.' });
+      if (left) blocks.push({ p: left });
     }
     if (note) { blocks.push({ h: 'A note from your counselor' }); blocks.push({ quote: note }); }
     blocks.push({ portal: true });
