@@ -1847,6 +1847,50 @@ function diagnoseSheetsApi() {
  * Run installFormSubmitTrigger() ONCE from the editor to switch it on.
  * ======================================================================== */
 
+/**
+ * Who on staff is emailed when a new request of each type comes in. Writing
+ * coach requests used to go to Ms. Rachel; they now come to Ms. Jakia. (Other
+ * request types are not routed from here.) Add an entry to route another type.
+ */
+const STAFF_NEW_REQUEST_ROUTING = [
+  { type: TYPE_WRITING, to: ['jakia@' + ADMIN_EMAIL_DOMAIN] }
+];
+
+/** A short heads-up to staff that a new request needs them. Never includes credentials. */
+function notifyStaffOfRequest_(row, map) {
+  const type = requestTypeOf_(row, map);
+  const route = STAFF_NEW_REQUEST_ROUTING.filter(function (r) { return r.type === type; })[0];
+  if (!route || !route.to.length) return;
+
+  const name = str_(row, map, 'name') || 'A fellow';
+  const kindOf = friendlyType_(type);
+  const lines = [
+    'From: ' + name + (str_(row, map, 'role') === ROLE_ADVISEE ? ' (Advisee)' : ''),
+    'Counselor/advisor: ' + effectiveCounselorLabel_(row, map).replace(/\s*\(.*\)\s*$/, ''),
+    'Email: ' + str_(row, map, 'email')
+  ];
+  if (type === TYPE_WRITING) {
+    [['Writing project', 'writingProject'], ['Where they are', 'writingStage'], ['Support needed', 'writingSupport']]
+      .forEach(function (pair) { const v = str_(row, map, pair[1]); if (v) lines.push(pair[0] + ': ' + v); });
+  }
+  const blocks = [
+    { p: 'A new ' + kindOf + ' just came in.' },
+    { p: lines.join('\n') }
+  ];
+  if (type === TYPE_WRITING) {
+    const about = str_(row, map, 'writingDetail');
+    if (about) { blocks.push({ h: 'About the writing' }); blocks.push({ quote: about }); }
+    const extra = str_(row, map, 'writingExtra');
+    if (extra) { blocks.push({ h: 'Anything else they shared' }); blocks.push({ quote: extra }); }
+    const doc = str_(row, map, 'writingDocLink');
+    if (/^https?:\/\//i.test(doc)) blocks.push({ button: { label: 'Open their writing', url: doc } });
+  }
+  if (PORTAL_URL) blocks.push({ button: { label: 'Open the Staff dashboard', url: PORTAL_URL + '#staff' } });
+  const mail = renderEmail_(blocks);
+  MailApp.sendEmail({ to: route.to.join(','), name: SENDER_NAME, subject: 'New ' + kindOf + ': ' + name,
+                      body: mail.text, htmlBody: mail.html });
+}
+
 function onFormSubmit(e) {
   try {
     const sheet = tracker_().getSheetByName(RESPONSE_SHEET);
@@ -1858,6 +1902,10 @@ function onFormSubmit(e) {
     const header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
     const map = resolveColumns_(header);
     const row = sheet.getRange(rowNum, 1, 1, sheet.getLastColumn()).getValues()[0];
+
+    // Tell the right staff member first; this must not depend on the fellow's own email being usable.
+    try { notifyStaffOfRequest_(row, map); }
+    catch (err) { console.error('Staff notification failed: ' + err); }
 
     const to = normalizeEmail_(cell_(row, map, 'email'));
     if (!isEmailShaped_(to)) return;
