@@ -2032,6 +2032,47 @@ const RESPONSE_FIELDS = [
  * before the @ against the first name in the label, so a first-name address
  * finds "Ms. Firstname (counselor)". Keeps staff addresses out of this public file.
  */
+/* Counselors who have left, and who covers their fellows. A fellow's form answer and their Program
+ * Manager on the attendance roster are both checked; the day they attend picks the new counselor.
+ * Mirrors DEPARTED_COUNSELORS in the Apps Script. Add a name here when someone else leaves. */
+const DEPARTED_COUNSELORS = { rachel: { monday: "Ms. Catherine", wednesday: "Ms. Jakia", fallback: "Ms. Jakia" } };
+const STAFF_HONORIFIC = { catherine: "Ms. Catherine", tim: "Mr. Tim", jakia: "Ms. Jakia", rhonda: "Ms. Rhonda",
+                          kirsten: "Ms. Kirsten", tavidee: "Mr. Tavidee", richard: "Mr. Richard", aareena: "Ms. Aareena" };
+// Directors land on everybody by default even though they now cover some fellows.
+const DIRECTOR_EMAILS = ["jakia@thebryc.org", "aareena@thebryc.org"];
+
+function firstNameOfLabel(label){
+  const m = String(label || "").match(/^(?:Ms\.|Mr\.|Mrs\.|Dr\.)?\s*([A-Za-z]+)/);
+  return m ? m[1].toLowerCase() : "";
+}
+function rosterEntryFor(name){
+  const k = nameKey(name);
+  if(!k) return null;
+  const exact = roster.find(function(x){ return x.key === k; });
+  if(exact) return exact;
+  const parts = k.split(" ");
+  if(parts.length < 2) return null;
+  const want = parts[0] + " " + parts[parts.length - 1];
+  return roster.find(function(x){ const p = x.key.split(" "); return p.length >= 2 && (p[0] + " " + p[p.length - 1]) === want; }) || null;
+}
+function reassignedCounselor(label, entry){
+  const pm = entry ? String(entry.pm || "").trim().toLowerCase() : "";
+  const departed = DEPARTED_COUNSELORS[pm] || DEPARTED_COUNSELORS[firstNameOfLabel(label)];
+  if(!departed) return label;
+  if(pm && !DEPARTED_COUNSELORS[pm] && STAFF_HONORIFIC[pm]) return STAFF_HONORIFIC[pm] + " (counselor)";
+  const day = entry ? String(entry.day || "").trim().toLowerCase() : "";
+  return (departed[day] || departed.fallback) + " (counselor)";
+}
+/** Re-labels requests whose counselor has left, once the roster is loaded. */
+function applyCounselorReassignments(){
+  responses.forEach(function(r){
+    const orig = String(r.counselor || "").trim();
+    if(!orig) return;
+    const now = reassignedCounselor(orig, rosterEntryFor(r.name));
+    if(now !== orig){ r.counselorOriginal = orig; r.counselor = now; }
+  });
+}
+
 function counselorLabelFor(email){
   const first = String(email || "").split("@")[0].trim().toLowerCase();
   if(!first) return null;
@@ -2270,11 +2311,12 @@ function onSignedIn(){
  */
 function applyCounselorDefault(){
   const label = counselorLabelFor(userEmail);
-  mineOnly = !!label;
+  const director = DIRECTOR_EMAILS.indexOf(String(userEmail || "").toLowerCase()) > -1;
+  mineOnly = !!label && !director;
   const wrap = document.getElementById("mine-only-wrap");
   if(label){
     wrap.style.display = "flex";
-    document.getElementById("mine-only").checked = true;
+    document.getElementById("mine-only").checked = mineOnly;
     document.getElementById("mine-only-label").textContent = "Only " + label.split(" (")[0] + "'s students";
   } else {
     wrap.style.display = "none";
@@ -2541,6 +2583,8 @@ function parseRoster(rows){
   const firstIdx = headers.indexOf("first name");
   const lastIdx = headers.indexOf("last name");
   const totalIdx = headers.indexOf("total %");
+  const pmIdx = headers.indexOf("program manager");
+  const dayIdx = headers.indexOf("day");
 
   const out = [];
   const seen = new Set();
@@ -2554,7 +2598,8 @@ function parseRoster(rows){
     if(typeof pct === "string" && pct.indexOf("%") > -1) pct = parseFloat(pct);
     else if(typeof pct === "number" && pct <= 1) pct = pct * 100;
     else pct = (pct === "" || pct === null || pct === undefined) ? null : Number(pct);
-    out.push({ name: name.trim(), key: key, percent: (pct === null || isNaN(pct)) ? null : Math.round(pct * 10) / 10 });
+    out.push({ name: name.trim(), key: key, percent: (pct === null || isNaN(pct)) ? null : Math.round(pct * 10) / 10,
+               pm: pmIdx > -1 ? String(row[pmIdx] || "").trim() : "", day: dayIdx > -1 ? String(row[dayIdx] || "").trim() : "" });
   }
   return out;
 }
@@ -2654,6 +2699,7 @@ function loadData(){
       additionalRawLen = (results[6] || []).length;
       additionalRows = parseAdditional(results[6]);
       applyAdditionalToFees();
+      applyCounselorReassignments();   // cover for counselors who have left
       computeRosterOnly();
       applyCounselorDefault();
 

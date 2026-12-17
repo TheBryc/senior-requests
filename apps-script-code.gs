@@ -525,7 +525,7 @@ function buildPortalData_(email) {
       const details = [];
       RESPONSE_FIELDS.forEach(function (f) {
         if (!f.safe) return;
-        const raw = cell_(row, map, f.k);
+        const raw = f.k === 'counselor' ? effectiveCounselorLabel_(row, map) : cell_(row, map, f.k);
         if (raw === '' ) return;
         details.push({
           label: f.label || f.k,
@@ -1015,11 +1015,43 @@ function composeNotification_(row, map, kind) {
  * (counselor)" -> rachel@thebryc.org), and only for staff who can be picked on
  * the form -- an unrecognised answer is skipped rather than guessed at.
  */
-const CC_STAFF = ['rachel', 'catherine', 'kirsten', 'rhonda', 'tavidee', 'tim', 'richard', 'jakia', 'aareena'];
+const CC_STAFF = ['catherine', 'kirsten', 'rhonda', 'tavidee', 'tim', 'richard', 'jakia', 'aareena'];
+
+/**
+ * Counselors who have left BRYC, and who covers their fellows. The fellow's own
+ * form answer ("Ms. Rachel (counselor)") and their Program Manager on the attendance
+ * roster are both checked, then the day they attend picks the new counselor. Add a
+ * name here when someone else leaves.
+ */
+const DEPARTED_COUNSELORS = {
+  rachel: { monday: 'Ms. Catherine', wednesday: 'Ms. Jakia', fallback: 'Ms. Jakia' }
+};
+const STAFF_HONORIFIC = {
+  catherine: 'Ms. Catherine', tim: 'Mr. Tim', jakia: 'Ms. Jakia', rhonda: 'Ms. Rhonda',
+  kirsten: 'Ms. Kirsten', tavidee: 'Mr. Tavidee', richard: 'Mr. Richard', aareena: 'Ms. Aareena'
+};
+
+function firstNameOfLabel_(label) {
+  const m = String(label || '').match(/^(?:Ms\.|Mr\.|Mrs\.|Dr\.)?\s*([A-Za-z]+)/);
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** The counselor label to use for this request, after covering for anyone who has left. */
+function effectiveCounselorLabel_(row, map) {
+  const label = str_(row, map, 'counselor');
+  let rec = null;
+  try { rec = matchAttendanceName_(attendanceIndex_(), str_(row, map, 'name')); } catch (err) { rec = null; }
+  const pm = rec ? String(rec.pm || '').trim().toLowerCase() : '';
+  const departed = DEPARTED_COUNSELORS[pm] || DEPARTED_COUNSELORS[firstNameOfLabel_(label)];
+  if (!departed) return label;
+  // The roster names a different, current Program Manager: they cover this fellow.
+  if (pm && !DEPARTED_COUNSELORS[pm] && STAFF_HONORIFIC[pm]) return STAFF_HONORIFIC[pm] + ' (counselor)';
+  const day = rec ? String(rec.day || '').trim().toLowerCase() : '';
+  return (departed[day] || departed.fallback) + ' (counselor)';
+}
 
 function counselorEmail_(row, map) {
-  const m = str_(row, map, 'counselor').match(/^(?:Ms\.|Mr\.|Mrs\.|Dr\.)?\s*([A-Za-z]+)/);
-  const first = m ? m[1].toLowerCase() : '';
+  const first = firstNameOfLabel_(effectiveCounselorLabel_(row, map));
   return CC_STAFF.indexOf(first) > -1 ? first + '@' + ADMIN_EMAIL_DOMAIN : '';
 }
 
@@ -1034,7 +1066,7 @@ const NACAC_WAIVER_URL = 'https://drive.google.com/file/d/1HiP1FEri5VA5oct78q6nU
 
 /** "Ms. Rachel (counselor)" -> "Ms. Rachel", for copy a student reads. */
 function counselorName_(row, map) {
-  const label = str_(row, map, 'counselor').replace(/\s*\(.*\)\s*$/, '').trim();
+  const label = effectiveCounselorLabel_(row, map).replace(/\s*\(.*\)\s*$/, '').trim();
   return label || 'your BRYC counselor';
 }
 
@@ -1633,6 +1665,8 @@ function attendanceIndex_() {
   const firstIdx = lower.indexOf('first name');
   const lastIdx = lower.indexOf('last name');
   const totalIdx = lower.indexOf('total %');
+  const pmIdx = lower.indexOf('program manager');
+  const dayIdx = lower.indexOf('day');
 
   // Session columns: anything headed "Startup ..." or "Week N ...".
   const sessionCols = [];
@@ -1667,6 +1701,8 @@ function attendanceIndex_() {
     if (percent === null && recorded > 0) percent = ((present + half * 0.5) / recorded) * 100;
 
     index[key] = {
+      pm: pmIdx > -1 ? String(row[pmIdx] || '').trim() : '',
+      day: dayIdx > -1 ? String(row[dayIdx] || '').trim() : '',
       percent: percent,
       present: present,
       absent: absent,
