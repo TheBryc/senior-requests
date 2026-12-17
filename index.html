@@ -612,6 +612,13 @@
     border-radius:8px;padding:12px 14px;background:#fff;}
 #staff .decline-panel .dp-title{font-weight:700;font-size:13px;color:var(--ink);}
 #staff .decline-panel .dp-help{font-size:12px;color:var(--muted);margin:3px 0 8px;line-height:1.45;}
+#staff .bulk-bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--page-bg);
+    border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px;}
+#staff .bulk-bar .bulk-count{font-weight:600;color:var(--ink);margin-right:auto;}
+#staff .bulk-bar button{border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:700;cursor:pointer;border:1px solid var(--border);background:#fff;color:var(--mid-teal);}
+#staff .bulk-bar .bulk-go{background:var(--bright-teal);border-color:var(--bright-teal);color:#fff;}
+#staff .bulk-bar button:disabled{opacity:.5;}
+#staff .bulk-check{width:16px;height:16px;margin:0 2px 0 0;flex:0 0 auto;cursor:pointer;}
 #staff .grp-head{display:flex;align-items:center;gap:10px;margin:20px 0 8px;font-size:12px;font-weight:700;
     letter-spacing:.06em;text-transform:uppercase;color:var(--dark-teal);}
 #staff .grp-head:first-child{margin-top:4px;}
@@ -2052,6 +2059,7 @@ let responses = [];       // parsed rows from "Form Responses"
 let colMap = {};          // resolved header positions
 let feeRows = [];         // parsed rows from "Fee Payment Balance"
 let commsRows = [];       // every email BRYC has sent, newest first
+const bulkSelected = new Set();   // sheet rows ticked for bulk "Mark done"
 let additionalRows = [];    // extra-funds grants (Applied / On hold)
 let additionalRawLen = 0;   // rows on that tab incl. header
 let additionalSheetReady = false;
@@ -3162,6 +3170,136 @@ function renderSummary(){
   }).join("");
 }
 
+/* ---------- bulk "Mark done" ----------
+ * Tick requests in the queue, then mark them all done in one go. Each one is handled
+ * exactly like its own Mark done button: the tracker row is completed, a fee request logs
+ * its payment using the amount on its row, and the fellow gets the usual completion email.
+ * Anything risky -- a fee request with no amount, one that would overspend the fellow's
+ * balance, or a fellow whose funds are on hold -- is left out and listed instead. */
+function bulkEligible(r){ return !!r && !r.fulfilled && isOpenReq(r); }
+
+function bulkBarHtml(list){
+  const open = list.filter(bulkEligible);
+  if(!open.length) return "";
+  const n = open.filter(function(r){ return bulkSelected.has(r.sheetRow); }).length;
+  return '<div class="bulk-bar" id="bulk-bar"><span class="bulk-count">'
+    + (n ? n + " selected" : "Tick requests to mark several done at once") + "</span>"
+    + '<button type="button" class="bulk-all">Select all ' + open.length + "</button>"
+    + (n ? '<button type="button" class="bulk-clear">Clear</button><button type="button" class="bulk-go">Mark ' + n + " done</button>" : "")
+    + "</div>";
+}
+
+function wireBulk(container, list){
+  const open = list.filter(bulkEligible);
+  const refresh = function(){
+    const bar = container.querySelector("#bulk-bar");
+    if(bar) bar.outerHTML = bulkBarHtml(list);
+    wireBar();
+  };
+  const wireBar = function(){
+    const bar = container.querySelector("#bulk-bar");
+    if(!bar) return;
+    const all = bar.querySelector(".bulk-all"), clr = bar.querySelector(".bulk-clear"), go = bar.querySelector(".bulk-go");
+    if(all) all.addEventListener("click", function(){
+      open.forEach(function(r){ bulkSelected.add(r.sheetRow); });
+      container.querySelectorAll(".bulk-check").forEach(function(c){ c.checked = true; });
+      refresh();
+    });
+    if(clr) clr.addEventListener("click", function(){
+      bulkSelected.clear();
+      container.querySelectorAll(".bulk-check").forEach(function(c){ c.checked = false; });
+      refresh();
+    });
+    if(go) go.addEventListener("click", function(){
+      runBulkDone(open.filter(function(r){ return bulkSelected.has(r.sheetRow); }));
+    });
+  };
+  container.querySelectorAll(".bulk-check").forEach(function(c){
+    c.addEventListener("click", function(e){ e.stopPropagation(); });
+    c.addEventListener("change", function(){
+      const id = Number(c.getAttribute("data-sheetrow"));
+      if(c.checked) bulkSelected.add(id); else bulkSelected.delete(id);
+      refresh();
+    });
+  });
+  wireBar();
+}
+
+function runBulkDone(reqs){
+  if(!reqs.length) return;
+  const go = [], skip = [];
+  reqs.forEach(function(r){
+    const scope = document.querySelector('[data-idx="' + r.sheetRow + '"]');
+    const amtEl = scope && scope.querySelector(".fld-amount");
+    const fee = isFeeBearing(r);
+    const amount = fee ? (amtEl ? Number(amtEl.value) || 0 : Number(defaultAmountFor(r)) || 0) : 0;
+    const rem = fee ? remainingFor(r) : null;
+    if(isHeld(holdFor(r.email, r.name)))            skip.push(r.name + " \u2014 funds are on hold");
+    else if(fee && !(amount > 0))                   skip.push(r.name + " \u2014 no amount entered");
+    else if(fee && rem !== null && amount > rem)    skip.push(r.name + " \u2014 $" + amount.toFixed(2) + " is more than their $" + rem.toFixed(2) + " left");
+    else go.push({ r: r, amount: amount });
+  });
+  if(!go.length){
+    window.alert("Nothing to mark done.\n\nLeft out:\n" + skip.join("\n"));
+    return;
+  }
+  const money_ = go.reduce(function(a, g){ return a + g.amount; }, 0);
+  const paying = go.filter(function(g){ return g.amount > 0; }).length;
+  const msg = "Mark " + go.length + " request" + (go.length === 1 ? "" : "s") + " done?\n\n"
+    + (paying ? paying + " will log a payment, $" + money_.toFixed(2) + " in all, from the amounts on each row.\n" : "")
+    + "Each fellow gets the usual completion email (College Aid Pro and MasteryPrep don\u2019t).\n"
+    + (skip.length ? "\nLEFT OUT (" + skip.length + "):\n" + skip.join("\n") + "\n" : "")
+    + "\nThis can\u2019t be undone in bulk.";
+  if(!window.confirm(msg)) return;
+
+  const bar = document.getElementById("bulk-bar");
+  if(bar) bar.querySelectorAll("button").forEach(function(b){ b.disabled = true; });
+
+  const done = [], failed = [];
+  let chain = Promise.resolve();
+  go.forEach(function(item, i){
+    chain = chain.then(function(){
+      showToast("Marking " + (i + 1) + " of " + go.length + "\u2026");
+      const r = item.r;
+      const range = trackingRange(r.sheetRow);
+      if(!range){ failed.push(r.name + " \u2014 tracking columns missing"); return null; }
+      return sheetsUpdate(range, [["TRUE", r.notes, "Complete", r.messageToStudent]]).then(function(){
+        r.fulfilled = true; r.stage = "Complete";
+        if(item.amount > 0) return logPayment(r, item.amount, defaultDescriptionFor(r)).then(function(){ done.push(item); });
+        done.push(item);
+        return null;
+      }).catch(function(err){
+        // If the row itself was written but the payment wasn't, say so loudly: it is marked complete
+        // with nothing logged, and must be fixed by hand.
+        failed.push(r.name + " \u2014 " + (r.fulfilled ? "marked complete but the payment was NOT logged: " : "not saved: ") + (err.message || "error"));
+      });
+    });
+  });
+
+  chain.then(function(){
+    bulkSelected.clear();
+    renderFilterTabs();
+    render();
+    // Emails go out one at a time afterwards, so the screen never waits on them. Anyone whose
+    // payment failed is not emailed (the email would say the fee was paid).
+    const emailable = done;
+    let sent = 0, skipped = 0, later = 0, k = Promise.resolve();
+    emailable.forEach(function(d){
+      k = k.then(function(){ return notifyStudent(d.r.sheetRow, "fulfilled"); }).then(function(res){
+        if(res && res.status === "ok") sent++;
+        else if(res && res.status === "skipped") skipped++;
+        else later++;
+      }).catch(function(){ later++; });
+    });
+    return k.then(function(){
+      let t = done.length + " marked done";
+      if(emailable.length) t += " \u2014 " + sent + " emailed" + (skipped ? ", " + skipped + " didn\u2019t need one" : "") + (later ? ", " + later + " will be emailed within 5 minutes" : "");
+      showToast(t + ".");
+      if(failed.length) window.alert("These need your attention:\n\n" + failed.join("\n"));
+    });
+  });
+}
+
 function render(){
   renderSummary();
   if(viewMode === "comms"){ renderComms(); return; }
@@ -3199,8 +3337,10 @@ function render(){
         + idle.map(rosterRowHtml).join("");
     }
   }
+  if(viewMode === "queue") html = bulkBarHtml(list) + html;
   container.innerHTML = html;
   viewMode === "queue" ? wireQueue(container) : wireCards(container);
+  if(viewMode === "queue") wireBulk(container, list);
   container.querySelectorAll(".btn-copy-names").forEach(function(btn){
     btn.addEventListener("click", function(e){
       e.stopPropagation();
@@ -3293,6 +3433,8 @@ function queueRowHtml(r){
   const overBudget = remaining !== null && asking > 0 && asking > remaining;
 
   return '<div class="qrow' + (urgent ? " stale" : "") + '" data-idx="' + r.sheetRow + '">'
+    + (r.fulfilled ? "" : '<input type="checkbox" class="bulk-check" data-sheetrow="' + r.sheetRow + '"'
+        + (bulkSelected.has(r.sheetRow) ? " checked" : "") + ' title="Tick to mark several requests done at once" />')
     + '<div class="qmain">'
     +   '<div class="qname">' + escapeHtml(r.name || "(no name)") + "</div>"
     +   '<div class="qmeta">' + escapeHtml(type) + " &middot; " + escapeHtml(r.counselor || "no counselor")
