@@ -612,6 +612,12 @@
     border-radius:8px;padding:12px 14px;background:#fff;}
 #staff .decline-panel .dp-title{font-weight:700;font-size:13px;color:var(--ink);}
 #staff .decline-panel .dp-help{font-size:12px;color:var(--muted);margin:3px 0 8px;line-height:1.45;}
+#staff .fld-attach{font-size:12.5px;max-width:100%;}
+#staff .attach-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
+#staff .attach-chip{background:var(--ghost-teal);border:1px solid var(--border);border-radius:20px;padding:3px 4px 3px 10px;font-size:12px;display:inline-flex;align-items:center;gap:6px;}
+#staff .attach-chip i{font-style:normal;color:var(--muted);}
+#staff .attach-x{background:none;border:none;cursor:pointer;font-size:15px;line-height:1;color:var(--muted);padding:0 6px;}
+#staff .attach-help{font-size:11.5px;color:var(--muted);margin-top:5px;}
 #staff .bulk-bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--page-bg);
     border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px;}
 #staff .bulk-bar .bulk-count{font-weight:600;color:var(--ink);margin-right:auto;}
@@ -2100,6 +2106,9 @@ let responses = [];       // parsed rows from "Form Responses"
 let colMap = {};          // resolved header positions
 let feeRows = [];         // parsed rows from "Fee Payment Balance"
 let commsRows = [];       // every email BRYC has sent, newest first
+// Files queued to go out with the next email to a fellow, by request row. Kept in memory only.
+const attachDraft = {};
+const ATTACH_MAX_FILES = 5, ATTACH_MAX_FILE = 10 * 1024 * 1024, ATTACH_MAX_TOTAL = 15 * 1024 * 1024;
 const bulkSelected = new Set();   // sheet rows ticked for bulk "Mark done"
 let additionalRows = [];    // extra-funds grants (Applied / On hold)
 let additionalRawLen = 0;   // rows on that tab incl. header
@@ -2385,8 +2394,25 @@ function colLetter(i){
 function notifyStudent(sheetRow, kind, force){
   // `force` is for "Can't fulfill": a counselor who just confirmed the email
   // shouldn't have it silently skipped by a bulk-cleanup toggle.
-  if(!emailStudents && !force) return Promise.resolve(null);
+  const files = attachDraft[sheetRow] || [];
+  if(!emailStudents && !force && !files.length) return Promise.resolve(null);
   if(!APPS_SCRIPT_URL || APPS_SCRIPT_URL.indexOf("PASTE_YOUR") === 0) return Promise.resolve(null);
+
+  // With attachments the request is a POST (files don't fit in a URL). The backend sends the
+  // email itself right then, with the files attached, and answers with the same shapes as below.
+  if(files.length){
+    return fetch(APPS_SCRIPT_URL, {
+      method: "POST",
+      body: JSON.stringify({ action: "notifyStudent", adminToken: accessToken, row: sheetRow, kind: kind,
+                             attachments: files.map(function(f){ return { name: f.name, type: f.type, data: f.data }; }) })
+    }).then(function(res){ return res.json(); }).then(function(res){
+      if(res && (res.status === "ok" || res.status === "skipped")){ delete attachDraft[sheetRow]; refreshAttachLists(); }
+      else if(res) res.attachFailed = true;
+      return res;
+    }).catch(function(){
+      return { status: "error", attachFailed: true, message: "Couldn\u2019t reach the email service." };
+    });
+  }
   return new Promise(function(resolve){
     const cb = "bryc_notify_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
     const script = document.createElement("script");
@@ -4007,6 +4033,10 @@ function messageFieldHtml(r){
     +   '<input type="text" class="fld-message wide" placeholder="' + (requestTypeOf(r) === TYPE_PARTNER_WAIVER
         ? "Optional: the partner school fee waiver code, if you're sharing it. Leave blank if their information was sent to the school."
         : "e.g. Waiting on your ACT login") + '" value="' + escapeHtml(r.messageToStudent) + '" /></div>'
+    + '<div class="action-field"><label>Attach files (go with the next email to this fellow)</label>'
+    +   '<input type="file" multiple class="fld-attach" data-sheetrow="' + r.sheetRow + '" />'
+    +   '<div class="attach-list" data-sheetrow="' + r.sheetRow + '">' + attachListHtml(r.sheetRow) + '</div>'
+    +   '<div class="attach-help">Sent with the email when you save a message, mark done, can\'t fulfill, or send the NACAC waiver. Up to 5 files, 10 MB each.</div></div>'
     + '<div class="action-field"><label>Internal notes (students never see this)</label>'
     +   '<input type="text" class="fld-notes" placeholder="e.g. 7/14/26 - JS" value="' + escapeHtml(r.notes) + '" /></div>'
     + '<button class="btn-save" data-sheetrow="' + r.sheetRow + '">Save</button>'
@@ -4092,7 +4122,76 @@ function closedCardHtml(r){
     + "</div></div>";
 }
 
+/* ---------- attachments ---------- */
+function attachFailMsg(res){
+  return "Saved, but the email with attachments did NOT go out" + (res.message ? " (" + res.message + ")" : "")
+    + ". BRYC\u2019s automatic email may still send without the files \u2014 email them yourself if needed.";
+}
+function fmtSize(n){ return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+
+function attachListHtml(sheetRow){
+  const list = attachDraft[sheetRow] || [];
+  if(!list.length) return "";
+  return list.map(function(f, i){
+    return '<span class="attach-chip">' + escapeHtml(f.name) + " <i>" + fmtSize(f.size) + '</i>'
+      + '<button type="button" class="attach-x" data-sheetrow="' + sheetRow + '" data-i="' + i + '" title="Remove">&times;</button></span>';
+  }).join("");
+}
+
+function refreshAttachLists(){
+  document.querySelectorAll(".attach-list").forEach(function(el){
+    el.innerHTML = attachListHtml(el.getAttribute("data-sheetrow"));
+    wireAttachRemove(el);
+  });
+}
+
+function wireAttachRemove(scope){
+  scope.querySelectorAll(".attach-x").forEach(function(b){
+    b.addEventListener("click", function(e){
+      e.stopPropagation();
+      const row = b.getAttribute("data-sheetrow");
+      (attachDraft[row] || []).splice(Number(b.getAttribute("data-i")), 1);
+      if(attachDraft[row] && !attachDraft[row].length) delete attachDraft[row];
+      refreshAttachLists();
+    });
+  });
+}
+
+function addAttachments(sheetRow, fileList){
+  const have = (attachDraft[sheetRow] || []).slice();
+  const incoming = Array.prototype.slice.call(fileList || []);
+  let total = have.reduce(function(a, f){ return a + f.size; }, 0);
+  const reads = [];
+  for(let i = 0; i < incoming.length; i++){
+    const f = incoming[i];
+    if(have.length + reads.length >= ATTACH_MAX_FILES){ showToast("You can attach up to " + ATTACH_MAX_FILES + " files."); break; }
+    if(f.size > ATTACH_MAX_FILE){ showToast(f.name + " is larger than 10 MB."); continue; }
+    if(total + f.size > ATTACH_MAX_TOTAL){ showToast("The files can add up to 15 MB at most."); break; }
+    total += f.size;
+    reads.push(new Promise(function(resolve){
+      const fr = new FileReader();
+      fr.onload = function(){ resolve({ name: f.name, type: f.type || "application/octet-stream", size: f.size,
+                                        data: String(fr.result).split(",")[1] || "" }); };
+      fr.onerror = function(){ showToast("Couldn\u2019t read " + f.name + "."); resolve(null); };
+      fr.readAsDataURL(f);
+    }));
+  }
+  Promise.all(reads).then(function(done){
+    done.filter(Boolean).forEach(function(f){ have.push(f); });
+    if(have.length) attachDraft[sheetRow] = have;
+    refreshAttachLists();
+  });
+}
+
 function wireStatusButtons(container){
+  container.querySelectorAll(".fld-attach").forEach(function(inp){
+    inp.addEventListener("click", function(e){ e.stopPropagation(); });
+    inp.addEventListener("change", function(){
+      addAttachments(inp.getAttribute("data-sheetrow"), inp.files);
+      inp.value = "";
+    });
+  });
+  container.querySelectorAll(".attach-list").forEach(wireAttachRemove);
   container.querySelectorAll(".btn-hold-save").forEach(function(b){
     b.addEventListener("click", function(e){ e.stopPropagation(); saveHold(b.getAttribute("data-sheetrow")); });
   });
@@ -4191,6 +4290,7 @@ function declineRequest(sheetRowStr){
     })
     .then(function(res){
       if(res && res.status === "ok")             showToast(first + " was emailed the reason.");
+      else if(res && res.attachFailed)           showToast(attachFailMsg(res));
       else if(res && res.status === "forbidden") showToast("Saved. " + (res.message || "Your sign-in has expired.") + " BRYC will send the email within 5 minutes.");
       else if(res && res.status)                 showToast("Saved. " + (res.message || "Email not sent yet") + " — BRYC will retry within 5 minutes.");
       else                                       showToast("Saved. " + first + " will be emailed within 5 minutes.");
@@ -4227,6 +4327,7 @@ function nacacRequest(sheetRowStr){
     })
     .then(function(res){
       if(res && res.status === "ok")             showToast(first + " was emailed to complete a NACAC fee waiver.");
+      else if(res && res.attachFailed)           showToast(attachFailMsg(res));
       else if(res && res.status === "forbidden") showToast("Saved. " + (res.message || "Your sign-in has expired.") + " BRYC will send the email within 5 minutes.");
       else if(res && res.status)                 showToast("Saved. " + (res.message || "Email not sent yet") + " — BRYC will retry within 5 minutes.");
       else                                       showToast("Saved. " + first + " will be emailed within 5 minutes.");
@@ -4562,7 +4663,7 @@ function saveRow(sheetRowStr, opts){
       // click, and a counselor's note supersedes a bare stage bump.
       let pending = null;
       if(becameFulfilled)                                pending = notifyStudent(sheetRow, "fulfilled");
-      else if(messageChanged && String(message).trim())  pending = notifyStudent(sheetRow, "message");
+      else if((messageChanged || (attachDraft[sheetRow] || []).length) && String(message).trim()) pending = notifyStudent(sheetRow, "message", true);
       // A plain stage change is not emailed: fellows saw every status change as noise.
       // The portal shows where each request stands.
       if(pending){
@@ -4572,6 +4673,7 @@ function saveRow(sheetRowStr, opts){
           // and say nothing at all, so a counselor had no idea. BRYC's
           // background sweep picks these up within 5 minutes either way.
           if(res && res.status === "ok")            showToast("Student emailed.");
+          else if(res && res.attachFailed)          showToast(attachFailMsg(res));
           else if(res && res.status === "skipped")  showToast("Saved. No email sent \u2014 they already got their instructions automatically.");
           else if(res && res.status === "forbidden") showToast("Saved. " + (res.message || "Your sign-in has expired.") + " BRYC will send the email within 5 minutes.");
           else if(res && res.status)                showToast("Saved. " + (res.message || "Email not sent yet") + " \u2014 BRYC will retry within 5 minutes.");

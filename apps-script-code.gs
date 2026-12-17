@@ -660,6 +660,27 @@ function doGet(e) {
   return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
 }
 
+/**
+ * POST endpoint, used only to send a student email WITH attachments (files are too big for a
+ * GET). Same admin verification as the GET version. The body is JSON sent as text/plain so the
+ * browser makes a simple cross-origin request.
+ */
+function doPost(e) {
+  let result;
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (String(body.action || '') === 'notifyStudent') {
+      result = handleNotifyStudent_({ adminToken: body.adminToken, row: body.row, kind: body.kind }, body.attachments);
+    } else {
+      result = { status: 'error', message: 'Unknown action.' };
+    }
+  } catch (err) {
+    console.error('doPost failed: ' + err);
+    result = { status: 'error', message: 'Something went wrong. Please try again.' };
+  }
+  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
+
 /* ===========================================================================
  * STUDENT NOTIFICATIONS (triggered by bryc-admin.html)
  * ---------------------------------------------------------------------------
@@ -823,18 +844,51 @@ function renderEmail_(blocks) {
 
 
 function handleNotifyStudent(e) {
-  const admin = verifyAdmin_(e.parameter.adminToken);
+  return handleNotifyStudent_(e.parameter, null);
+}
+
+const MAX_ATTACHMENTS = 5;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;       // each file
+const MAX_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024; // all files on one email (email itself caps near 25 MB)
+
+/** Turns the dashboard's [{name, type, data(base64)}] into email blobs, or returns {error}. */
+function attachmentBlobs_(list) {
+  if (!list || !list.length) return { blobs: [] };
+  if (!Array.isArray(list) || list.length > MAX_ATTACHMENTS) return { error: 'Attach at most ' + MAX_ATTACHMENTS + ' files.' };
+  const blobs = [];
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i] || {};
+    const name = String(a.name || ('attachment-' + (i + 1))).replace(/[\\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120);
+    let bytes;
+    try { bytes = Utilities.base64Decode(String(a.data || '')); } catch (err) { return { error: 'One of the files could not be read.' }; }
+    if (!bytes.length) return { error: name + ' is empty.' };
+    if (bytes.length > MAX_ATTACHMENT_BYTES) return { error: name + ' is larger than 10 MB.' };
+    total += bytes.length;
+    if (total > MAX_ATTACHMENTS_TOTAL_BYTES) return { error: 'The files add up to more than 15 MB.' };
+    blobs.push(Utilities.newBlob(bytes, String(a.type || 'application/octet-stream'), name));
+  }
+  return { blobs: blobs };
+}
+
+/**
+ * Sends one student email for a request row. `params` is {adminToken, row, kind};
+ * `attachments` (optional) is the dashboard's list of files to attach. Shared by the
+ * GET endpoint (no files) and doPost (with files).
+ */
+function handleNotifyStudent_(params, attachments) {
+  const admin = verifyAdmin_(params.adminToken);
   if (!admin) {
     // Two very different causes, and telling them apart saves a support round
     // trip: an expired sign-in just needs a refresh, a non-BRYC account never
     // will work. The sweep delivers the email either way.
-    return { status: 'forbidden', message: googleTokenLive_(e.parameter.adminToken)
+    return { status: 'forbidden', message: googleTokenLive_(params.adminToken)
       ? 'That account is not a BRYC account.'
       : 'Your sign-in has expired.' };
   }
 
-  const sheetRow = Number(e.parameter.row || 0);
-  const kind = String(e.parameter.kind || '').trim();
+  const sheetRow = Number(params.row || 0);
+  const kind = String(params.kind || '').trim();
   if (!sheetRow || sheetRow < 2) return { status: 'error', message: 'Bad row number.' };
 
   const sheet = tracker_().getSheetByName(RESPONSE_SHEET);
@@ -845,7 +899,10 @@ function handleNotifyStudent(e) {
   const map = resolveColumns_(rows[0]);
   const row = rows[sheetRow - 1];
 
-  const res = sendNotification_(row, map, kind, admin, sheetRow);
+  const att = attachmentBlobs_(attachments);
+  if (att.error) return { status: 'error', message: att.error };
+
+  const res = sendNotification_(row, map, kind, admin, sheetRow, att.blobs);
   // Record what went out so the background sweep does not repeat it.
   if (res.status === 'ok') {
     try { markNotified_(sheet, rows[0], sheetRow, notificationSignature_(row, map)); }
@@ -896,7 +953,7 @@ function completionLine_(row, map, hasNote) {
   return '';
 }
 
-function composeNotification_(row, map, kind) {
+function composeNotification_(row, map, kind, attachNames) {
   const to = normalizeEmail_(cell_(row, map, 'email'));
   if (!isEmailShaped_(to)) return { error: 'That row has no usable student email.' };
 
@@ -999,6 +1056,7 @@ function composeNotification_(row, map, kind) {
     return { error: 'Unknown notification type.' };
   }
 
+  if (attachNames && attachNames.length) blocks.push({ p: 'Attached: ' + attachNames.join(', ') });
   blocks.push({ sign: sign });
   const mail = renderEmail_(blocks);
 
@@ -1114,17 +1172,20 @@ function ccFor_(row, map, to) {
   return cc && cc !== normalizeEmail_(to) ? cc : '';
 }
 
-function sendNotification_(row, map, kind, sentBy, sheetRow) {
-  const msg = composeNotification_(row, map, kind);
+function sendNotification_(row, map, kind, sentBy, sheetRow, blobs) {
+  const msg = composeNotification_(row, map, kind, (blobs || []).map(function (b) { return b.getName(); }));
   if (msg.skip) return { status: 'skipped', message: msg.message };
   if (msg.error) return { status: 'error', message: msg.error };
   try {
     const mail = { to: msg.to, name: SENDER_NAME, subject: msg.subject, body: msg.body, htmlBody: msg.html };
     if (msg.cc) mail.cc = msg.cc;
+    if (blobs && blobs.length) mail.attachments = blobs;
     MailApp.sendEmail(mail);
   } catch (err) {
     console.error('Student notification failed: ' + err);
-    return { status: 'error', message: 'The email could not be sent.' };
+    return { status: 'error', message: blobs && blobs.length
+      ? 'The email could not be sent with the attachments (some file types, like programs, are not allowed).'
+      : 'The email could not be sent.' };
   }
   // Every outbound message is logged, so there is always a record of what BRYC
   // told a student and when. Logging must never break the send itself.
