@@ -816,6 +816,18 @@ function handleNotifyStudent(e) {
  * Returns {to, subject, body}, or {error} when this row/kind sends nothing.
  */
 /**
+ * College Aid Pro and MasteryPrep requests already send the fellow an automatic
+ * email with their instructions the moment they submit, so BRYC's own status
+ * emails (the "we got your request" confirmation and the completion email) would
+ * only be a second, redundant message. A counselor's deliberate "Can't fulfill"
+ * or typed note still goes out.
+ */
+function sendsOwnInstructions_(row, map) {
+  const t = requestTypeOf_(row, map);
+  return t === TYPE_CAP || t === TYPE_MASTERYPREP;
+}
+
+/**
  * For requests that are fulfilled by BRYC sending the fellow something (a coach,
  * a login) or by passing their information on (a partner school waiver), the
  * completed message says so and points them to their inbox. '' for the requests
@@ -848,6 +860,11 @@ function composeNotification_(row, map, kind) {
   const kindOf = friendlyType_(requestTypeOf_(row, map));
   const DASH = '—';
   const isPay = isPaymentRequest_(row, map);
+
+  // No status emails for requests that email their own instructions.
+  if (kind === 'fulfilled' && sendsOwnInstructions_(row, map)) {
+    return { skip: true, message: 'No email is sent for this request type \u2014 the fellow already received their instructions automatically.' };
+  }
 
   let subject;
   let sign = 'The BRYC Team';
@@ -1023,6 +1040,7 @@ function ccFor_(row, map, to) {
 
 function sendNotification_(row, map, kind, sentBy, sheetRow) {
   const msg = composeNotification_(row, map, kind);
+  if (msg.skip) return { status: 'skipped', message: msg.message };
   if (msg.error) return { status: 'error', message: msg.error };
   try {
     const mail = { to: msg.to, name: SENDER_NAME, subject: msg.subject, body: msg.body, htmlBody: msg.html };
@@ -1763,6 +1781,9 @@ function onFormSubmit(e) {
 
     const to = normalizeEmail_(cell_(row, map, 'email'));
     if (!isEmailShaped_(to)) return;
+
+    // College Aid Pro / MasteryPrep send their own instructions email on submit.
+    if (sendsOwnInstructions_(row, map)) return;
 
     const first = str_(row, map, 'name').split(/\s+/)[0] || 'there';
     const kindOf = friendlyType_(requestTypeOf_(row, map));

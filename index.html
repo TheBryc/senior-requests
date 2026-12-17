@@ -4157,6 +4157,7 @@ function saveRow(sheetRowStr, opts){
           // and say nothing at all, so a counselor had no idea. BRYC's
           // background sweep picks these up within 5 minutes either way.
           if(res && res.status === "ok")            showToast("Student emailed.");
+          else if(res && res.status === "skipped")  showToast("Saved. No email sent \u2014 they already got their instructions automatically.");
           else if(res && res.status === "forbidden") showToast("Saved. " + (res.message || "Your sign-in has expired.") + " BRYC will send the email within 5 minutes.");
           else if(res && res.status)                showToast("Saved. " + (res.message || "Email not sent yet") + " \u2014 BRYC will retry within 5 minutes.");
           else                                      showToast("Saved. The student will be emailed within 5 minutes.");
