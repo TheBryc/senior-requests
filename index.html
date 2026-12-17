@@ -726,7 +726,7 @@
       <button id="view-comms">Comms</button>
       <button id="view-holds">Funds holds</button>
       <button id="view-nacac">NACAC waivers</button>
-      <button id="view-addl">Additional funds</button>
+      <button id="view-addl" style="display:none;">Additional funds</button>
     </div>
     <input class="search-input" id="search-input" type="text" placeholder="Search by name…" />
     <label class="toggle-row" style="margin-left:0;"><input type="checkbox" id="email-students" checked /> Email students on changes</label>
@@ -1889,6 +1889,13 @@ const ADDITIONAL_FUNDS_SHEET = "Additional Funds";
 const ADDITIONAL_HEADERS = ["Fellow Name", "Email", "Additional Funds", "Status", "Updated", "Note"];
 const ADDL_APPLIED = "Applied", ADDL_HOLD = "On hold";
 const ADDITIONAL_RATE = 0.30;
+// Grant sizes (75 / 105 / 150) point straight back to a family's fee tier, so who can see or
+// change them is limited. Balances everywhere still include the grants so counselors judge
+// spending requests correctly -- they just aren't labelled or broken out.
+const ADDITIONAL_FUNDS_ADMINS = ["jakia@thebryc.org"];
+function canManageAdditionalFunds(){
+  return ADDITIONAL_FUNDS_ADMINS.indexOf(String(userEmail || "").toLowerCase()) > -1;
+}
 const NACAC_STATUSES = ["Sent to fellow", "Fellow emailed the school", "Fee waived", "Not waived"];
 const FUNDS_STATUS_HEADERS = ["Fellow Name", "Email", "Status", "Internal note", "Updated"];
 const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
@@ -2239,6 +2246,8 @@ function showAccessDenied(){
   document.getElementById("app").style.display = "none";
 }
 function onSignedIn(){
+  // Only the people allowed to manage additional funds get the view at all.
+  document.getElementById("view-addl").style.display = canManageAdditionalFunds() ? "" : "none";
   document.getElementById("auth-overlay").style.display = "none";
   document.getElementById("access-denied").style.display = "none";
   document.getElementById("app").style.display = "block";
@@ -2953,6 +2962,7 @@ function ensureAdditionalSheet(){
 
 /** Release a held grant (or put an applied one back on hold). */
 function setAdditionalStatus(tabRowStr, status){
+  if(!canManageAdditionalFunds()) return;
   const g = additionalRows.find(function(x){ return String(x.tabRow) === String(tabRowStr); });
   if(!g) return;
   const first = String(g.name).split(/\s+/)[0] || "this fellow";
@@ -2973,6 +2983,7 @@ function setAdditionalStatus(tabRowStr, status){
 }
 
 function addAdditionalFunds(){
+  if(!canManageAdditionalFunds()) return;
   const nameEl = document.getElementById("addl-name"), feeEl = document.getElementById("addl-fee"),
         paidEl = document.getElementById("addl-paid");
   const name = nameEl.value.trim(), fee = parseFloat(feeEl.value);
@@ -3002,6 +3013,7 @@ function addAdditionalFunds(){
 
 function renderAdditional(){
   const container = document.getElementById("list");
+  if(!canManageAdditionalFunds()){ container.innerHTML = '<div class="empty-state">This view is limited.</div>'; return; }
   const note = document.getElementById("count-note");
   container.className = "list";
 
@@ -4441,6 +4453,7 @@ window.__staffBoot = function(){
     render();
   });
   const setView = function(mode){
+    if(mode === "addl" && !canManageAdditionalFunds()) mode = "queue";
     viewMode = mode;
     openRowIndex = null;
     document.getElementById("view-queue").classList.toggle("active", mode === "queue");
