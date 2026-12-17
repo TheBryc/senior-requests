@@ -496,6 +496,24 @@
   #staff .nlog-status,#staff .nlog-notes{width:100%;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12.5px;font-family:inherit;background:#fff;color:var(--ink);}
   #staff .btn-nlog-save{background:var(--mid-teal);color:#fff;border:none;border-radius:8px;padding:7px 10px;font-size:12.5px;font-weight:700;}
   #staff .btn-nlog-save:disabled{opacity:.5;}
+  #staff .addl-add{background:#fff;border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:14px;}
+  #staff .addl-title{font-weight:700;font-size:13px;color:var(--ink);}
+  #staff .addl-title span{font-weight:400;color:var(--muted);margin-left:8px;}
+  #staff .addl-form{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;}
+  #staff .addl-form input[type=text],#staff .addl-form input:not([type]),#staff .addl-form input[type=number]{border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-size:13px;font-family:inherit;}
+  #staff #addl-name{min-width:220px;}
+  #staff #addl-fee{width:110px;}
+  #staff .addl-paid{font-size:12.5px;color:var(--ink);display:flex;align-items:center;gap:6px;}
+  #staff .addl-help{font-size:12px;color:var(--muted);margin-top:8px;}
+  #staff .alog{display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:10px;overflow:hidden;}
+  #staff .alog-row{display:grid;grid-template-columns:1.3fr 90px 110px 130px 1.6fr 110px;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);font-size:13px;}
+  #staff .alog-row:last-child{border-bottom:0;}
+  #staff .alog-head{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);background:var(--page-bg);}
+  #staff .addl-pill{border-radius:20px;padding:2px 10px;font-size:11.5px;font-weight:700;white-space:nowrap;}
+  #staff .addl-pill.ok{background:var(--ok-bg);color:var(--ok-ink);}
+  #staff .addl-pill.held{background:var(--warn-bg);color:var(--warn-ink);}
+  #staff .btn-addl-release{background:var(--mid-teal);color:#fff;border:none;border-radius:8px;padding:7px 10px;font-size:12.5px;font-weight:700;cursor:pointer;}
+  #staff .btn-addl-hold{background:#fff;border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:7px 10px;font-size:12.5px;font-weight:600;cursor:pointer;}
   #staff .clog-item{border-bottom:1px solid var(--border);}
   #staff .clog-item:last-child{border-bottom:0;}
   #staff .clog-item > summary{cursor:pointer;list-style:none;border-bottom:0;}
@@ -528,6 +546,7 @@
   #staff .clog-item[open] .clog-open::after{content:" \25B4";}
   @media (max-width:900px){
     #staff .nlog-row{grid-template-columns:1fr 1fr;gap:6px 12px;}
+    #staff .alog-row{grid-template-columns:1fr 1fr;gap:6px 12px;}
     #staff .clog-row{grid-template-columns:1fr 1fr;gap:4px 12px;}
     #staff .clog-open{text-align:left;}
     #staff .clog-head{display:none;}
@@ -707,6 +726,7 @@
       <button id="view-comms">Comms</button>
       <button id="view-holds">Funds holds</button>
       <button id="view-nacac">NACAC waivers</button>
+      <button id="view-addl">Additional funds</button>
     </div>
     <input class="search-input" id="search-input" type="text" placeholder="Search by name…" />
     <label class="toggle-row" style="margin-left:0;"><input type="checkbox" id="email-students" checked /> Email students on changes</label>
@@ -1301,6 +1321,12 @@ function fundsPanelHtml(d){
     +  '<div class="funds-bar-track"><div class="funds-bar-fill" style="width:' + pct + '%;"></div></div>'
     +  '<div class="funds-caption">' + money(f.totalSpent) + " spent so far this year</div>";
 
+  // Extra funds BRYC has set aside but not yet released. Only the fact and the amount;
+  // nothing about why or how it changes.
+  if(f.additionalOnHold > 0){
+    h += '<div class="hold-banner">' + money(f.additionalOnHold) + " in additional senior funds is currently on hold.</div>";
+  }
+
   // A negative balance is real on this sheet -- say so rather than showing an
   // empty bar and letting them assume they still have room.
   if(f.remainingFunds < 0){
@@ -1856,6 +1882,13 @@ const FUNDS_STATUS_SHEET = "Funds Status";
 // Written by the Apps Script the first time a fellow is emailed a NACAC fee waiver;
 // staff update Status / Notes here. One row per request.
 const NACAC_SHEET = "NACAC Waivers";
+// Extra senior funds on top of the usual $150: 30% of what the fellow's family paid
+// BRYC. Name-keyed (not typed into Fee Payment Balance, whose rows shift when the
+// roster changes). "Applied" counts toward the balance; "On hold" waits for release.
+const ADDITIONAL_FUNDS_SHEET = "Additional Funds";
+const ADDITIONAL_HEADERS = ["Fellow Name", "Email", "Additional Funds", "Status", "Updated", "Note"];
+const ADDL_APPLIED = "Applied", ADDL_HOLD = "On hold";
+const ADDITIONAL_RATE = 0.30;
 const NACAC_STATUSES = ["Sent to fellow", "Fellow emailed the school", "Fee waived", "Not waived"];
 const FUNDS_STATUS_HEADERS = ["Fellow Name", "Email", "Status", "Internal note", "Updated"];
 const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
@@ -2012,6 +2045,9 @@ let responses = [];       // parsed rows from "Form Responses"
 let colMap = {};          // resolved header positions
 let feeRows = [];         // parsed rows from "Fee Payment Balance"
 let commsRows = [];       // every email BRYC has sent, newest first
+let additionalRows = [];    // extra-funds grants (Applied / On hold)
+let additionalRawLen = 0;   // rows on that tab incl. header
+let additionalSheetReady = false;
 let nacacRows = [];       // everyone handed a NACAC fee waiver, newest first
 let holdRows = [];        // parsed rows from "Funds Status"
 let holdsRawLen = 0;      // rows on that tab incl. header, so the next write knows where to land
@@ -2366,6 +2402,7 @@ function parseFeeRows(rows){
       name: String(row[feeLayout.name] || "").trim(),
       email: feeLayout.email > -1 ? String(row[feeLayout.email] || "").trim().toLowerCase() : "",
       startingFunds: start,
+      sheetAdditional: additional,
       spent: spent,
       remaining: start - spent,
       usedTriplets: used,
@@ -2582,7 +2619,9 @@ function loadData(){
     // Created the first time a counselor puts someone on hold, so absent is normal.
     sheetsGet(a1(FUNDS_STATUS_SHEET, "A1:E")).catch(function(){ return []; }),
     // Created by the backend the first time a NACAC waiver goes out, so absent is normal.
-    sheetsGet(a1(NACAC_SHEET, "A1:H")).catch(function(){ return []; })
+    sheetsGet(a1(NACAC_SHEET, "A1:H")).catch(function(){ return []; }),
+    // Created the first time extra funds are granted, so absent is normal.
+    sheetsGet(a1(ADDITIONAL_FUNDS_SHEET, "A1:F")).catch(function(){ return []; })
   ]).then(function(results){
     return ensureTrackingColumns(results[0]).then(function(rows){
       colMap = rows.length ? resolveColumns(rows[0]) : {};
@@ -2595,6 +2634,9 @@ function loadData(){
       holdsRawLen = (results[4] || []).length;
       holdRows = parseHolds(results[4]);
       nacacRows = parseNacac(results[5]);
+      additionalRawLen = (results[6] || []).length;
+      additionalRows = parseAdditional(results[6]);
+      applyAdditionalToFees();
       computeRosterOnly();
       applyCounselorDefault();
 
@@ -2842,6 +2884,177 @@ function saveNacac(tabRowStr){
     });
 }
 
+/* ---------- additional funds ----------
+ * 30% of the fee a fellow's family paid BRYC, added on top of the $150. Paid fees are
+ * "Applied" right away; fees still owed are "On hold" until staff release them. The
+ * fee itself is never stored here -- only the resulting amount. */
+function money2(n){ return "$" + (Number(n) || 0).toFixed(2); }
+function todayStamp(){
+  return new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" })
+    + " (" + (String(userEmail || "").split("@")[0] || "staff") + ")";
+}
+
+function parseAdditional(rows){
+  if(!rows || rows.length < 2) return [];
+  const head = rows[0].map(function(h){ return String(h || "").trim().toLowerCase(); });
+  const at = function(n){ return head.indexOf(n); };
+  const iName = at("fellow name"), iMail = at("email"), iAmt = at("additional funds"),
+        iStat = at("status"), iUpd = at("updated"), iNote = at("note");
+  const get = function(row, i){ return i > -1 ? String(row[i] == null ? "" : row[i]).trim() : ""; };
+  return rows.slice(1).map(function(row, i){
+    const name = get(row, iName);
+    return { tabRow: i + 2, name: name, key: nameKey(name), email: get(row, iMail).toLowerCase(),
+             amount: money(get(row, iAmt)) || 0, status: get(row, iStat) || ADDL_APPLIED,
+             updated: get(row, iUpd), note: get(row, iNote) };
+  }).filter(function(g){ return g.name; });
+}
+
+/** Applied and held extra funds for one fellow (email is authoritative; otherwise name). */
+function grantsFor(email, name){
+  const e = String(email || "").toLowerCase(), k = nameKey(name);
+  const out = { applied: 0, held: 0 };
+  additionalRows.forEach(function(g){
+    const same = (g.email && e) ? g.email === e : (g.key && k && g.key === k);
+    if(!same) return;
+    if(g.status === ADDL_APPLIED) out.applied += g.amount;
+    else if(g.status === ADDL_HOLD) out.held += g.amount;
+  });
+  return out;
+}
+
+/** Folds applied grants into every balance the dashboard shows. Safe to call again after a change. */
+function applyAdditionalToFees(){
+  feeRows.forEach(function(f){
+    const g = grantsFor(f.email, f.name);
+    f.startingFunds = DEFAULT_STARTING_FUNDS + (f.sheetAdditional || 0) + g.applied;
+    f.remaining = f.startingFunds - (f.spent || 0);
+    f.additionalApplied = g.applied;
+    f.additionalOnHold = g.held;
+  });
+}
+
+function ensureAdditionalSheet(){
+  if(additionalSheetReady) return Promise.resolve();
+  const headerRange = a1(ADDITIONAL_FUNDS_SHEET, "A1:F1");
+  const writeHeader = function(){
+    return sheetsUpdate(headerRange, [ADDITIONAL_HEADERS]).then(function(){
+      additionalSheetReady = true;
+      if(!additionalRawLen) additionalRawLen = 1;
+    });
+  };
+  return sheetsGet(headerRange).then(function(rows){
+    if(rows.length){ additionalSheetReady = true; return; }
+    return writeHeader();
+  }).catch(function(err){
+    if(!/Unable to parse range|not found|Requested entity/i.test(err.message || "")) throw err;
+    return sheetsBatchUpdate([{ addSheet: { properties: { title: ADDITIONAL_FUNDS_SHEET } } }]).then(writeHeader);
+  });
+}
+
+/** Release a held grant (or put an applied one back on hold). */
+function setAdditionalStatus(tabRowStr, status){
+  const g = additionalRows.find(function(x){ return String(x.tabRow) === String(tabRowStr); });
+  if(!g) return;
+  const first = String(g.name).split(/\s+/)[0] || "this fellow";
+  const releasing = status === ADDL_APPLIED;
+  if(!window.confirm((releasing
+        ? "Release " + money2(g.amount) + " in additional funds to " + g.name + "?\n\nIt is added to their senior funds balance right away."
+        : "Put " + g.name + "\u2019s " + money2(g.amount) + " back on hold?\n\nIt comes off their balance until released.")
+      + "\nNobody is emailed.")) return;
+  const note = (g.note ? g.note + " | " : "") + (releasing ? "Released " : "Put on hold ") + todayStamp();
+  const row = [g.name, g.email, g.amount, status, todayStamp(), note];
+  sheetsUpdate(a1(ADDITIONAL_FUNDS_SHEET, "A" + g.tabRow + ":F" + g.tabRow), [row]).then(function(){
+    g.status = status; g.updated = row[4]; g.note = note;
+    applyAdditionalToFees();
+    computeRosterOnly();
+    showToast(releasing ? first + "\u2019s additional funds were released." : first + "\u2019s additional funds are on hold.");
+    renderSummary(); render();
+  }).catch(function(e){ showToast(e.message || "Couldn\u2019t save that."); });
+}
+
+function addAdditionalFunds(){
+  const nameEl = document.getElementById("addl-name"), feeEl = document.getElementById("addl-fee"),
+        paidEl = document.getElementById("addl-paid");
+  const name = nameEl.value.trim(), fee = parseFloat(feeEl.value);
+  if(!name || !(fee > 0)){ showToast("Pick a fellow and enter the fee amount."); return; }
+  const f = feeRows.find(function(x){ return nameKey(x.name) === nameKey(name); });
+  if(!f){ showToast("That name isn\u2019t on Fee Payment Balance \u2014 pick one from the list."); return; }
+  const amount = Math.round(fee * ADDITIONAL_RATE * 100) / 100;
+  const paid = paidEl.checked;
+  if(!window.confirm((paid ? "Add " : "Hold ") + money2(amount) + " (" + Math.round(ADDITIONAL_RATE * 100) + "% of the fee) "
+      + (paid ? "to " : "for ") + f.name + (paid ? "\u2019s senior funds now?" : " until it is released?") + "\n\nNobody is emailed.")) return;
+  ensureAdditionalSheet().then(function(){
+    const rowNum = additionalRawLen + 1;
+    const row = [f.name, f.email || "", amount, paid ? ADDL_APPLIED : ADDL_HOLD, todayStamp(),
+                 Math.round(ADDITIONAL_RATE * 100) + "% of fee" + (paid ? " paid" : ", awaiting payment")];
+    return sheetsUpdate(a1(ADDITIONAL_FUNDS_SHEET, "A" + rowNum + ":F" + rowNum), [row]).then(function(){
+      additionalRawLen = rowNum;
+      additionalRows.push({ tabRow: rowNum, name: row[0], key: nameKey(row[0]), email: String(row[1]).toLowerCase(),
+                            amount: amount, status: row[3], updated: row[4], note: row[5] });
+      applyAdditionalToFees();
+      computeRosterOnly();
+      nameEl.value = ""; feeEl.value = ""; paidEl.checked = true;
+      showToast((paid ? "Added " : "Holding ") + money2(amount) + (paid ? " to " : " for ") + f.name + ".");
+      renderSummary(); render();
+    });
+  }).catch(function(e){ showToast(e.message || "Couldn\u2019t save that."); });
+}
+
+function renderAdditional(){
+  const container = document.getElementById("list");
+  const note = document.getElementById("count-note");
+  container.className = "list";
+
+  const q = String(searchTerm || "").trim().toLowerCase();
+  let list = additionalRows.slice().reverse();
+  if(q) list = list.filter(function(g){ return g.name.toLowerCase().indexOf(q) !== -1; });
+
+  const sum = function(st){ return list.filter(function(g){ return g.status === st; }).reduce(function(a, g){ return a + g.amount; }, 0); };
+  note.textContent = list.length + " grant" + (list.length === 1 ? "" : "s")
+    + " \u00b7 " + money2(sum(ADDL_APPLIED)) + " applied \u00b7 " + money2(sum(ADDL_HOLD)) + " on hold";
+
+  const names = feeRows.map(function(f){ return f.name; }).sort();
+  let html = '<div class="addl-add">'
+    + '<div class="addl-title">Add additional funds <span>30% of the fee the family paid BRYC</span></div>'
+    + '<div class="addl-form">'
+    +   '<input id="addl-name" list="addl-names" placeholder="Fellow name" autocomplete="off" />'
+    +   '<datalist id="addl-names">' + names.map(function(n){ return '<option value="' + escapeHtml(n) + '">'; }).join("") + "</datalist>"
+    +   '<input id="addl-fee" type="number" min="0" step="1" placeholder="Fee ($)" />'
+    +   '<label class="addl-paid"><input id="addl-paid" type="checkbox" checked /> Fee has been paid</label>'
+    +   '<button id="addl-add-btn" class="btn-nlog-save">Add</button>'
+    + "</div>"
+    + '<div class="addl-help">Paid: the funds are added now. Not paid yet: they\u2019re held and can be released once the fee is paid.</div>'
+    + "</div>";
+
+  if(!additionalRows.length){
+    html += '<div class="empty-state">No additional funds have been granted yet.</div>';
+  } else if(!list.length){
+    html += '<div class="empty-state">No grants match this search.</div>';
+  } else {
+    html += '<div class="alog">'
+      + '<div class="alog-row alog-head"><span>Fellow</span><span>Additional</span><span>Status</span><span>Updated</span><span>Note</span><span></span></div>'
+      + list.map(function(g){
+          const held = g.status === ADDL_HOLD;
+          return '<div class="alog-row"><span class="nlog-who">' + escapeHtml(g.name) + "</span>"
+            + "<span>" + money2(g.amount) + "</span>"
+            + '<span><span class="addl-pill ' + (held ? "held" : "ok") + '">' + escapeHtml(g.status) + "</span></span>"
+            + '<span class="nlog-when">' + escapeHtml(g.updated) + "</span>"
+            + "<span>" + escapeHtml(g.note) + "</span>"
+            + '<button class="btn-addl-' + (held ? "release" : "hold") + '" data-arow="' + g.tabRow + '">' + (held ? "Release" : "Put on hold") + "</button></div>";
+        }).join("")
+      + "</div>";
+  }
+  container.innerHTML = html;
+
+  document.getElementById("addl-add-btn").addEventListener("click", addAdditionalFunds);
+  container.querySelectorAll(".btn-addl-release").forEach(function(b){
+    b.addEventListener("click", function(){ setAdditionalStatus(b.getAttribute("data-arow"), ADDL_APPLIED); });
+  });
+  container.querySelectorAll(".btn-addl-hold").forEach(function(b){
+    b.addEventListener("click", function(){ setAdditionalStatus(b.getAttribute("data-arow"), ADDL_HOLD); });
+  });
+}
+
 function renderFilterTabs(){
   const el = document.getElementById("filter-tabs");
   el.innerHTML = FILTERS.map(function(f){
@@ -2942,6 +3155,7 @@ function render(){
   if(viewMode === "comms"){ renderComms(); return; }
   if(viewMode === "holds"){ renderHolds(); return; }
   if(viewMode === "nacac"){ renderNacac(); return; }
+  if(viewMode === "addl"){ renderAdditional(); return; }
   const list = visibleList();
   document.getElementById("count-note").textContent = list.length + " request" + (list.length === 1 ? "" : "s");
 
@@ -4234,6 +4448,7 @@ window.__staffBoot = function(){
     document.getElementById("view-comms").classList.toggle("active", mode === "comms");
     document.getElementById("view-holds").classList.toggle("active", mode === "holds");
     document.getElementById("view-nacac").classList.toggle("active", mode === "nacac");
+    document.getElementById("view-addl").classList.toggle("active", mode === "addl");
     render();
   };
   document.getElementById("view-queue").addEventListener("click", function(){ setView("queue"); });
@@ -4241,6 +4456,7 @@ window.__staffBoot = function(){
   document.getElementById("view-comms").addEventListener("click", function(){ setView("comms"); });
   document.getElementById("view-holds").addEventListener("click", function(){ setView("holds"); });
   document.getElementById("view-nacac").addEventListener("click", function(){ setView("nacac"); });
+  document.getElementById("view-addl").addEventListener("click", function(){ setView("addl"); });
 };
 })();
 </script>

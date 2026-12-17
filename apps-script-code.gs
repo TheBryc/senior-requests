@@ -375,6 +375,48 @@ function fundsHoldFor_(email, displayName) {
   }
 }
 
+/**
+ * Extra senior funds BRYC has granted a fellow on top of the usual $150 (30% of
+ * what their family paid BRYC). Kept on its own name-keyed tab rather than typed
+ * into Fee Payment Balance, whose rows shift whenever the roster changes.
+ *   Fellow Name | Email | Additional Funds | Status | Updated | Note
+ * "Applied" amounts count toward the balance; "On hold" amounts are only reported
+ * as a held total, with nothing said about how they might be released. The note
+ * is internal and never leaves the server.
+ */
+const ADDITIONAL_FUNDS_SHEET = 'Additional Funds';
+
+function additionalGrantsFor_(email, displayName) {
+  const out = { applied: 0, held: 0 };
+  try {
+    const sheet = tracker_().getSheetByName(ADDITIONAL_FUNDS_SHEET);
+    if (!sheet) return out;
+    const rows = sheet.getDataRange().getValues();
+    if (rows.length < 2) return out;
+    const head = rows[0].map(function (h) { return String(h || '').trim().toLowerCase(); });
+    const iName = head.indexOf('fellow name'), iMail = head.indexOf('email'),
+          iAmt = head.indexOf('additional funds'), iStatus = head.indexOf('status');
+    if (iAmt === -1 || iStatus === -1) return out;
+
+    const wantEmail = normalizeEmail_(email);
+    const wantName = nameKey_(displayName);
+    for (let i = 1; i < rows.length; i++) {
+      const rowMail = iMail > -1 ? normalizeEmail_(rows[i][iMail]) : '';
+      const rowName = iName > -1 ? nameKey_(rows[i][iName]) : '';
+      const same = (rowMail && wantEmail) ? rowMail === wantEmail
+                                          : (rowName && wantName && rowName === wantName);
+      if (!same) continue;
+      const amt = moneyNumber_(rows[i][iAmt]) || 0;
+      const status = String(rows[i][iStatus] || '').trim().toLowerCase();
+      if (status === 'applied') out.applied += amt;
+      else if (status === 'on hold') out.held += amt;
+    }
+  } catch (err) {
+    console.error('Additional funds lookup failed: ' + err);
+  }
+  return out;
+}
+
 function fundsFor_(email, displayName) {
   const sheet = tracker_().getSheetByName(FEE_BALANCE_SHEET);
   if (!sheet) return null;
@@ -401,7 +443,8 @@ function fundsFor_(email, displayName) {
   if (!match) return null;
 
   // Everyone gets the same annual amount; only Additional Funds varies.
-  const additional = layout.additional > -1 ? (moneyNumber_(match[layout.additional]) || 0) : 0;
+  const grants = additionalGrantsFor_(email, displayName);
+  const additional = (layout.additional > -1 ? (moneyNumber_(match[layout.additional]) || 0) : 0) + grants.applied;
   const startingFunds = DEFAULT_STARTING_FUNDS + additional;
 
   const spending = [];
@@ -430,6 +473,7 @@ function fundsFor_(email, displayName) {
     totalSpent: totalSpent,
     remainingFunds: remaining,
     additionalFunds: additional,
+    additionalOnHold: grants.held,
     spending: spending
   };
 }
