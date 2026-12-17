@@ -3234,7 +3234,8 @@ function runBulkDone(reqs){
     const fee = isFeeBearing(r);
     const amount = fee ? (amtEl ? Number(amtEl.value) || 0 : Number(defaultAmountFor(r)) || 0) : 0;
     const rem = fee ? remainingFor(r) : null;
-    if(isHeld(holdFor(r.email, r.name)))            skip.push(r.name + " \u2014 funds are on hold");
+    // A funds hold only matters when the request spends money; coach / login requests are unaffected.
+    if(fee && isHeld(holdFor(r.email, r.name)))     skip.push(r.name + " \u2014 funds are on hold");
     else if(fee && !(amount > 0))                   skip.push(r.name + " \u2014 no amount entered");
     else if(fee && rem !== null && amount > rem)    skip.push(r.name + " \u2014 $" + amount.toFixed(2) + " is more than their $" + rem.toFixed(2) + " left");
     else go.push({ r: r, amount: amount });
